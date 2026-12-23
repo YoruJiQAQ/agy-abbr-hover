@@ -1,0 +1,21 @@
+{
+  "name": "abbr-hover",
+  "displayName": "Abbreviation Hover",
+  "version": "1.1.0",
+  "description": "Turns all prose abbreviations across Antigravity conversations into reusable hoverable objects showing bilingual full names on hover, folds historical inline expansions, and keeps long contexts self-contained at every scroll position.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "YoruJiQAQ",
+    "url": "https://github.com/YoruJiQAQ"
+  },
+  "homepage": "https://github.com/YoruJiQAQ/agy-abbr-hover",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YoruJiQAQ/agy-abbr-hover.git"
+  },
+  "suggestedPrompts": [
+    "检查缩写悬浮插件补丁状态与内置词典统计",
+    "向缩写悬浮词典中添加新的专业术语缩写",
+    "重新应用缩写悬浮渲染层补丁"
+  ]
+}

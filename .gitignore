@@ -1,0 +1,7 @@
+node_modules/
+*.tmp.*
+*.bak*
+*.patched
+*.unpatched
+.DS_Store
+Thumbs.db
