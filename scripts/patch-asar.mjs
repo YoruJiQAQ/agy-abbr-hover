@@ -23,7 +23,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const PATCH_VERSION = '1.2.1';
+export const PATCH_VERSION = '1.3.0';
 export const MARKER_START = '/* __AGY_ABBR_HOVER_START__ */';
 export const MARKER_END = '/* __AGY_ABBR_HOVER_END__ */';
 
@@ -280,7 +280,7 @@ export function buildMainWorldHookSource() {
     );
 
     const sessionGlossary = new Map(); // UPPER -> { abbr, en, zh, note }
-    const sessionSymbols = new Map();  // canonicalSym -> { sym, display, en, zh, unit, note }
+    const sessionSymbols = new Map();  // canonicalSym -> { sym, en, zh, unit, note, priority, defs: [{ order, priority, en, zh, unit, note }] }
     let mutedSet = new Set();
     let mergedGlossary = new Map();
     let upperLookup = new Map();
@@ -469,14 +469,16 @@ export function buildMainWorldHookSource() {
       T: { en: 'tera', zh: '太' },
     };
 
+    const PROTECTED_CONSTANTS = new Set(['R', 'k_B', 'N_A', 'F']);
+
     // Universal fallback definitions for common equation variables when not explicitly redefined in prose
     const DEFAULT_SYMBOL_FALLBACKS = {
       t: { en: 'Time', zh: '时间' },
       x: { en: 'Spatial coordinate', zh: '空间位置坐标' },
-      T: { en: 'Temperature', zh: '热力学温度' },
-      R: { en: 'Universal gas constant', zh: '摩尔气体常数', unit: '8.314 J/(mol·K)' },
-      k_B: { en: 'Boltzmann constant', zh: '玻尔兹曼常数', unit: '1.381×10⁻²³ J/K' },
-      N_A: { en: 'Avogadro constant', zh: '阿伏伽德罗常数', unit: '6.022×10²³ mol⁻¹' },
+      T: { en: 'Temperature', zh: '热力学温度', unit: 'K' },
+      R: { en: 'Universal gas constant', zh: '摩尔气体常数', unit: '8.31446 J/(mol·K)' },
+      k_B: { en: 'Boltzmann constant', zh: '玻尔兹曼常数', unit: '1.38065×10⁻²³ J/K' },
+      N_A: { en: 'Avogadro constant', zh: '阿伏伽德罗常数', unit: '6.02214×10²³ mol⁻¹' },
       F: { en: 'Faraday constant', zh: '法拉第常数', unit: '96485 C/mol' },
       E: { en: 'Electric field', zh: '电场强度', unit: 'V/m' },
       v: { en: 'Lattice velocity', zh: '晶格迁移速度', unit: 'm/s' },
@@ -639,16 +641,20 @@ export function buildMainWorldHookSource() {
     function cleanLatexFragmentToPlain(tex) {
       if (!tex) return '';
       let s = tex.trim();
-      // Unwrap formatting macros \mathrm{...}, \text{...}, \mathbf{...}, \mathit{...}
+      // Unwrap formatting macros \mathrm{...}, \text{...}, \mathbf{...}, \mathit{...} (supporting 1-level nested braces e.g. \mathrm{m^{-3}})
       for (let k = 0; k < 4; k++) {
-        const next = s.replace(/\\(?:mathrm|text|textrm|textbf|mathbf|mathit|mathsf|operatorname)\s*\{([^{}]*)\}/g, '$1');
+        const next = s.replace(
+          /\\(?:mathrm|text|textrm|textbf|mathbf|mathit|mathsf|operatorname)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,
+          '$1',
+        );
         if (next === s) break;
         s = next;
       }
-      // Replace Greek macros \tau -> τ, \Delta -> Δ, etc.
+      // Replace Greek & common text-math macros (\tau -> τ, \min -> min, \max -> max, \cdot -> ·)
       s = s.replace(/\\([A-Za-z]+)/g, (full, name) => {
         if (GREEK_TEX_TO_CHAR[name]) return GREEK_TEX_TO_CHAR[name];
-        if (name === 'tilde' || name === 'hat' || name === 'bar' || name === 'vec' || name === 'dot') return '';
+        if (name === 'tilde' || name === 'widetilde' || name === 'hat' || name === 'widehat' || name === 'bar' || name === 'vec' || name === 'dot') return '';
+        if (name === 'min' || name === 'max' || name === 'eff' || name === 'eq' || name === 'lat' || name === 'lab' || name === 'int' || name === 'exp') return name;
         if (name === 'cdot') return '·';
         if (name === 'circ') return '°';
         return full;
@@ -657,15 +663,31 @@ export function buildMainWorldHookSource() {
       return s;
     }
 
+    function stripTrailingFunctionArgs(tex) {
+      // Strip function call arguments such as `(X_{\mathrm{Cu}}, T)` or `(y_{\mathrm{Va}}, y_{\mathrm{Cu}}, y_{\mathrm{Ni}}, T)`
+      let s = tex.trim();
+      const m = /^([\s\S]+?)\s*(?:\\left)?\(([^()]{1,84})(?:\\right)?\)\s*$/.exec(s);
+      if (m && !/[=<>≈~+\-*/]/.test(m[1])) {
+        const inner = m[2];
+        // Arguments should be comma-separated variables/numbers, not an algebraic expression with + - /
+        if (!/[+\-*/=<>]/.test(inner)) {
+          return m[1].trim();
+        }
+      }
+      return s;
+    }
+
     function parseSingleTexSymbol(tex) {
       if (typeof tex !== 'string') return null;
-      let s = tex.trim();
-      if (!s || s.length > 64) return null;
-      // Strip outer accent macro like \tilde{D} -> D̃ or keep base
+      let s = stripTrailingFunctionArgs(tex.trim());
+      if (!s || s.length > 104) return null;
+      // Reject pure unit macros like \mathrm{mol}
+      if (/^\\(?:mathrm|text)\b/.test(s)) return null;
+      // Strip outer accent macro like \tilde{D}, \widetilde{D}
       let accent = '';
-      const accMatch = /^\\(tilde|hat|bar|vec|dot)\s*\{([^{}]+)\}(.*)$/.exec(s);
+      const accMatch = /^\\(tilde|widetilde|hat|widehat|bar|vec|dot)\s*\{([^{}]+)\}(.*)$/.exec(s);
       if (accMatch) {
-        const mapAcc = { tilde: '\u0303', hat: '\u0302', bar: '\u0304', vec: '\u20d7', dot: '\u0307' };
+        const mapAcc = { tilde: '\u0303', widetilde: '\u0303', hat: '\u0302', widehat: '\u0302', bar: '\u0304', vec: '\u20d7', dot: '\u0307' };
         accent = mapAcc[accMatch[1]] || '';
         s = accMatch[2] + accMatch[3];
       }
@@ -726,9 +748,41 @@ export function buildMainWorldHookSource() {
       return { canonical, base, sub, sup };
     }
 
+    function parseSymbolListTex(tex) {
+      // Supports single symbol OR comma-separated symbol list like `L_0(T), L_1(T)` or `M_{\mathrm{Cu}}^{\mathrm{eq}}, M_{\mathrm{Ni}}^{\mathrm{eq}}`
+      if (typeof tex !== 'string') return [];
+      const single = parseSingleTexSymbol(tex);
+      if (single) return [single];
+      // Split on top-level commas (depth 0 of {} and ())
+      const parts = [];
+      let buf = '';
+      let braceD = 0;
+      let parenD = 0;
+      for (const ch of tex) {
+        if (ch === '{') braceD++;
+        else if (ch === '}') braceD--;
+        else if (ch === '(') parenD++;
+        else if (ch === ')') parenD--;
+        if (ch === ',' && braceD === 0 && parenD === 0) {
+          parts.push(buf.trim());
+          buf = '';
+        } else {
+          buf += ch;
+        }
+      }
+      if (buf.trim()) parts.push(buf.trim());
+      if (parts.length < 2 || parts.length > 4) return [];
+      const syms = [];
+      for (const p of parts) {
+        const parsed = parseSingleTexSymbol(p);
+        if (!parsed) return [];
+        syms.push(parsed);
+      }
+      return syms;
+    }
+
     function parseLeadingSymbolAndUnitFromEquationTex(tex) {
       if (typeof tex !== 'string') return null;
-      // Match e.g. "J_c \approx 110\ \mathrm{A/mm^2}" or "E_m^i = 0.084\ \mathrm{eV}" or "k_{\mathrm{eff}} = k_m"
       const relSplit = /^([^=≈~<>≤≥]+?)\s*(?:=|\\approx|≈|\\sim|~|\\simeq|\\equiv|<|>|\\le|\\ge|\\ll|\\gg)\s*([\s\S]+)$/.exec(tex.trim());
       if (!relSplit) return null;
       const lhsSym = parseSingleTexSymbol(relSplit[1].trim());
@@ -736,11 +790,10 @@ export function buildMainWorldHookSource() {
       const rhsRaw = relSplit[2].trim();
       const rhsSym = parseSingleTexSymbol(rhsRaw);
 
-      // Extract trailing unit on RHS if numeric value + unit (e.g. "110\ \mathrm{A/mm^2}" or "1.49 \pm 0.37\ \mathrm{min}")
       let unitPretty = '';
-      const unitMacro = /\\(?:mathrm|text|textrm)\s*\{([^{}]+)\}(\s*\^\s*(?:\{[^{}]+\}|[+-]?\d+))?\s*$/.exec(rhsRaw);
+      const unitMacro = /\\(?:mathrm|text|textrm)\s*\{((?:[^{}]|\{[^{}]*\})+)\}(\s*\^\s*(?:\{[^{}]+\}|[+-]?\d+))?\s*$/.exec(rhsRaw);
       if (unitMacro) {
-        let cand = unitMacro[1] + (unitMacro[2] ? cleanLatexFragmentToPlain(unitMacro[2]) : '');
+        let cand = cleanLatexFragmentToPlain(unitMacro[1]) + (unitMacro[2] ? cleanLatexFragmentToPlain(unitMacro[2]) : '');
         if (/\\mu\s*$/.test(rhsRaw.slice(0, unitMacro.index))) cand = 'μ' + cand;
         if (/\^\s*\\circ\s*$/.test(rhsRaw.slice(0, unitMacro.index))) cand = '°' + cand;
         const u = resolveUnitDefinition(cand);
@@ -749,14 +802,50 @@ export function buildMainWorldHookSource() {
       return { lhsSym, rhsSym, unitPretty };
     }
 
-    function lookupSymbolDefinition(canonicalSym) {
+    function mergeProtectedConstantFallback(canonicalSym, def) {
+      if (!def) return def;
+      const fb = DEFAULT_SYMBOL_FALLBACKS[canonicalSym];
+      if (!fb) return def;
+      const shouldInherit =
+        PROTECTED_CONSTANTS.has(canonicalSym) ||
+        (canonicalSym === 'T' && /温度$/.test(def.zh || '')) ||
+        (canonicalSym === 't' && /时间$/.test(def.zh || '')) ||
+        (canonicalSym === 'x' && /坐标$/.test(def.zh || ''));
+      if (!shouldInherit) return def;
+      return {
+        ...def,
+        en: def.en || fb.en || '',
+        unit: def.unit || fb.unit || '',
+      };
+    }
+
+    function lookupSymbolDefinition(canonicalSym, atOrder = null) {
       if (!canonicalSym) return null;
       if (settings.customSymbols && settings.customSymbols[canonicalSym]) {
         const c = settings.customSymbols[canonicalSym];
         return { sym: canonicalSym, en: c.en || '', zh: c.zh || '', unit: c.unit || '', note: c.note || '' };
       }
-      if (sessionSymbols.has(canonicalSym)) {
-        return sessionSymbols.get(canonicalSym);
+      const rec = sessionSymbols.get(canonicalSym);
+      if (rec) {
+        // Section-scoped resolution: pick the nearest preceding definition (or immediate post-equation order === atOrder + 1)
+        if (atOrder !== null && Array.isArray(rec.defs) && rec.defs.length > 1) {
+          // 1) Prefer immediate post-equation "其中..." right after this display block (order === atOrder + 1, priority >= 3)
+          const postDef = rec.defs.find((d) => d.order === atOrder + 1 && d.priority >= 3);
+          if (postDef) return mergeProtectedConstantFallback(canonicalSym, { sym: canonicalSym, ...postDef });
+          // 2) Nearest preceding definition (order <= atOrder), preferring highest order
+          let best = null;
+          for (const d of rec.defs) {
+            if (d.order <= atOrder) {
+              if (!best || d.order > best.order || (d.order === best.order && d.priority > best.priority)) {
+                best = d;
+              }
+            }
+          }
+          if (best) return mergeProtectedConstantFallback(canonicalSym, { sym: canonicalSym, ...best });
+          // 3) If occurring before all definitions (e.g. section heading), use earliest definition
+          return mergeProtectedConstantFallback(canonicalSym, { sym: canonicalSym, ...rec.defs[0] });
+        }
+        return mergeProtectedConstantFallback(canonicalSym, { sym: canonicalSym, en: rec.en, zh: rec.zh, unit: rec.unit, note: rec.note });
       }
       if (DEFAULT_SYMBOL_FALLBACKS[canonicalSym]) {
         return { sym: canonicalSym, ...DEFAULT_SYMBOL_FALLBACKS[canonicalSym] };
@@ -764,20 +853,69 @@ export function buildMainWorldHookSource() {
       return null;
     }
 
-    function rememberSymbolDefinition(canonicalSym, info) {
+    function rememberSymbolDefinition(canonicalSym, info, order = 0, priority = 2) {
       if (!canonicalSym || !info || (!info.zh && !info.en)) return false;
-      const prev = sessionSymbols.get(canonicalSym);
-      const merged = {
-        sym: canonicalSym,
-        en: info.en || (prev ? prev.en : '') || '',
-        zh: info.zh || (prev ? prev.zh : '') || '',
-        unit: info.unit || (prev ? prev.unit : '') || '',
-        note: info.note || (prev ? prev.note : '') || '',
-      };
-      if (prev && prev.en === merged.en && prev.zh === merged.zh && prev.unit === merged.unit && prev.note === merged.note) {
-        return false;
+      // Protect fundamental physical constants (R, k_B, N_A, F) from weak H2 heuristic overwrites!
+      if (PROTECTED_CONSTANTS.has(canonicalSym) && priority < 3) {
+        const defConst = DEFAULT_SYMBOL_FALLBACKS[canonicalSym];
+        const candZh = info.zh || '';
+        // Only allow H2 on a protected constant if it actually mentions its standard Chinese name (e.g. "阿伏伽德罗常数")
+        if (!defConst || !candZh.includes(defConst.zh.slice(0, 3))) {
+          return false;
+        }
       }
-      sessionSymbols.set(canonicalSym, merged);
+      const prev = sessionSymbols.get(canonicalSym);
+      const nextEntry = {
+        order,
+        priority,
+        en: info.en || '',
+        zh: info.zh || '',
+        unit: info.unit || '',
+        note: info.note || '',
+      };
+
+      if (!prev) {
+        sessionSymbols.set(canonicalSym, {
+          sym: canonicalSym,
+          en: nextEntry.en,
+          zh: nextEntry.zh,
+          unit: nextEntry.unit,
+          note: nextEntry.note,
+          priority,
+          defs: [nextEntry],
+        });
+        symbolGen++;
+        return true;
+      }
+
+      // Deduplicate only against the most recent active definition (so restoring an earlier meaning in a later section is preserved)
+      const lastDef = prev.defs[prev.defs.length - 1];
+      if (lastDef && lastDef.zh === nextEntry.zh && lastDef.en === nextEntry.en) {
+        let changed = false;
+        if (priority > lastDef.priority) {
+          lastDef.priority = priority;
+          changed = true;
+        }
+        if (!lastDef.unit && nextEntry.unit) {
+          lastDef.unit = nextEntry.unit;
+          if (!prev.unit) prev.unit = nextEntry.unit;
+          changed = true;
+        }
+        if (changed) symbolGen++;
+        return changed;
+      }
+
+      // Record scoped definition
+      prev.defs.push(nextEntry);
+      if (priority > prev.priority || (!prev.zh && nextEntry.zh)) {
+        prev.priority = Math.max(prev.priority, priority);
+        if (nextEntry.zh) prev.zh = nextEntry.zh;
+        if (nextEntry.en) prev.en = nextEntry.en;
+        if (nextEntry.unit) prev.unit = nextEntry.unit;
+        if (nextEntry.note) prev.note = nextEntry.note;
+      } else if (!prev.unit && nextEntry.unit) {
+        prev.unit = nextEntry.unit;
+      }
       symbolGen++;
       return true;
     }
@@ -792,37 +930,77 @@ export function buildMainWorldHookSource() {
       return ann && ann.textContent ? ann.textContent.trim() : '';
     }
 
-    function extractTrailingChineseQuantityLabel(prefixText) {
-      if (!prefixText) return '';
-      // Strip trailing opening parenthesis or whitespace: e.g. "自间隙原子迁移能极低 ("
-      let s = prefixText.replace(/[\s（(]+$/, '').trim();
-      if (!s) return '';
-      // Take last clause after punctuation or parentheses
-      const parts = s.split(/[，,。；;：:！!？?（()）\n]/);
-      s = (parts[parts.length - 1] || '').trim();
-      // Strip leading conjunctions / prepositions / verbs / possessives
-      s = s.replace(/^(?:其中|在|当|若|设|令|取|由于|因为|满足|超过|低于|高于|达到|施加|测得|维持|对应|例如|比如|如|以及|并且|而且|同时|而|且|与|或|和|则|即|使|把|将|按|由|定位了|确定了|给出了|引入|接入|及|你的|您的|论文中|本体系)\s*/g, '');
-      for (let step = 0; step < 3; step++) {
-        const next = s.replace(/^(?:定位了|论文中|及对应|对应|你的|您的|引入|接入|在低|以及|超过|低于|高于|达到|约为|约|与|及|的)\s*/, '');
-        if (next === s) break;
-        s = next;
-      }
-      // Strip trailing qualitative predicates like "极低", "很高", "高得多", "较低", "显著"
-      s = s.replace(/(?:极低|极高|很高|很低|高得多|低得多|较高|较低|过大|过小|显著|明显|不变|常数)$/, '').trim();
-      if (s.length < 2 || s.length > 26 || !/[\u4e00-\u9fff]/.test(s)) return '';
-      if (/^[0-9.\s+-]+$/.test(s) || /^(?:时间过短|完全没有|若不存在|归档至|见)$/.test(s)) return '';
-      return s;
-    }
+    // Strict high-precision noun-phrase extractor for Chinese/bilingual appositive definitions before a formula
+    const INVALID_LABEL_TAIL_RE =
+      /(?:为|是|正是|即|即为|记作|记为|位于|降至|升至|跌至|趋于|趋近|等于|大于|小于|超过|低于|高于|给出|得到|产生|乘以|除以|取|设|令|约|的|了|中|下|处|时|后|前|态|测量值|计算值|极小值|极大值|近似值)$/;
+    const INVALID_LABEL_CONTAINS_RE =
+      /(?:记作|位于|降至|升至|跌至|给出|仅差|比.{1,10}[高低]|绝对测量|计算值|时间过短|完全没有|若不存在|归档至)/;
+    const VALID_ZH_QUANTITY_HEAD_RE =
+      /(?:分数|比例|浓度|体积|密度|质量|常数|系数|因子|率|速率|通量|速度|时间|温度|压强|压力|应力|应变|能量|自由能|势能|动能|形成能|迁移能|激活能|能垒|势垒|焓|熵|势|电势|电位|电压|电流|电场|电阻|电导|功率|功|热量|热容|长度|宽度|厚度|高度|半径|直径|间距|面积|截面积|位移|坐标|梯度|散度|曲率|频率|脉宽|周期|波长|步长|参数|变量|函数|项|源汇|源项|汇|弛豫|强度|平方|立方|代价|极限|比|数|度|量)$/;
 
-    function extractTrailingEnglishQuantityLabel(prefixText) {
-      if (!prefixText) return '';
-      let s = prefixText.replace(/[\s(]+$/, '').trim();
-      const parts = s.split(/[,.;:!\n]/);
+    function extractPrecedingQuantityAppositive(prefixText) {
+      if (!prefixText) return null;
+      // 1. Bilingual appositive right before symbol: e.g. "...即为热力学因子（Darken thermodynamic factor）"
+      const biMatch = /([\u4e00-\u9fff]{2,20})\s*[（(]([A-Za-z][A-Za-z0-9\s\-/']{3,44})[）)]\s*$/.exec(prefixText);
+      if (biMatch) {
+        let zh = biMatch[1]
+          .replace(/^.*(?:即为|就是|便是|称为|记为|记作|定义为|改用|采用|引入|换算为|对应|由|将|把|的)/, '')
+          .trim();
+        if (zh.length >= 2 && VALID_ZH_QUANTITY_HEAD_RE.test(zh) && !INVALID_LABEL_TAIL_RE.test(zh)) {
+          return { zh, en: biMatch[2].trim() };
+        }
+      }
+
+      // 2. Check if formula sits right inside an opening parenthesis `（` or `(`:
+      //    NEVER cross `（` unless text immediately before `（` is "<quantity noun> + qualitative degree" (e.g. "自间隙原子迁移能极低（")!
+      const endsWithOpenParen = /[（(]\s*$/.test(prefixText);
+      let s = prefixText.trim();
+      if (endsWithOpenParen) {
+        const beforeParen = s.replace(/[（(]\s*$/, '').trim();
+        const qualMatch = /([\u4e00-\u9fffA-Za-z0-9\s\-]{2,20})(?:极低|极高|很高|很低|高得多|低得多|较高|较低|过大|过小|显著|明显)$/.exec(beforeParen);
+        if (!qualMatch) {
+          return null; // Refuse to cross `（` on general clauses like "热平衡态（" or "给出玻尔兹曼平衡分布（"!
+        }
+        s = qualMatch[1].trim();
+      }
+
+      // Split on ALL punctuation, parentheses, quotes, and Chinese enumeration comma `、`
+      const parts = s.split(/[，,。；;：:！!？?、（）()“”"‘’「」『』\n]/);
       s = (parts[parts.length - 1] || '').trim();
-      s = s.replace(/^(?:where|with|and|or|vs\.?|versus|for|the|a|an)\s+/i, '').trim();
-      if (!/^[A-Za-z][A-Za-z0-9\s\-]{3,52}$/.test(s)) return '';
-      if (s.split(/\s+/).length > 7) return '';
-      return s;
+      if (!s) return null;
+
+      // Strip leading list markers (① ② 1. 2.1)
+      s = s.replace(/^[①②③④⑤⑥⑦⑧⑨⑩\d.\s]+/, '').trim();
+      // Multi-pass cleanup of clause verbs, section/figure pointers, and leading function words
+      for (let step = 0; step < 5; step++) {
+        const prevS = s;
+        s = s
+          .replace(/^.*?(?:图\s*\d+[a-z]?[^，。；]*?轴|§\s*\d+(?:\.\d+)*|表\s*\d+|式\s*\d+|非理想晶格下|实际进入通量方程|实际输入求解器|反算出|转化|所写|所用)\s*的\s*/, '')
+          .replace(/^.*?(?:即得到|得到|即为|就是|便是|正是改用|改用|显式保留|定位了论文中|原子越过|准确反推|反推|随即在计算|计算(?!域|网格|步长)|换算(?!系数|因子)|计入|生成(?!率|速率|速度|能|焓|熵|项|源)|构成|拆分为|拆分|直接进入|进入|耦合|进而直接导致|直接导致|导致|向求解器提供|提供|程序由|按(?=控制体|晶格|位置|成分|温度))\s*/, '')
+          .replace(
+            /^(?:其中|在|当地|当(?=前|局部|局域|温度|成分)|若|设|令|取|由于|因为|满足|超过|低于|高于|达到|施加|测得|维持|对应|例如|比如|如|以及|并且|而且|同时|而是对|是对|而是|而|且|与|或|和|则|即|为|是|对|本身就是|正是|使|把|将|按|由|定位了|确定了|给出了|引入|接入|及对应|及|你的|您的|论文中|本体系|乘以|除以|再乘|再除|乘|加|减|用|含|同一个|同一|同一种|单一的|单一|固定实测|固定|实测|自洽的|统一的|在低|约为|约|也|还|再|仍|仅|并|的)\s*/,
+            '',
+          )
+          .trim();
+        if (s === prevS) break;
+      }
+      // Strip leading "形成 1 mol " style quantifier prefix cleanly without breaking "空位的..."
+      s = s.replace(/^形成\s*\d+(?:\.\d+)?\s*(?:mol|个)?\s*/, '').trim();
+      s = s.replace(/(?:极低|极高|很高|很低|高得多|低得多|较高|较低|过大|过小|显著|明显)$/, '').trim();
+
+      if (/[\u4e00-\u9fff]/.test(s)) {
+        if (s.length < 2 || s.length > 22) return null;
+        if (INVALID_LABEL_TAIL_RE.test(s) || INVALID_LABEL_CONTAINS_RE.test(s)) return null;
+        if (!VALID_ZH_QUANTITY_HEAD_RE.test(s)) return null;
+        return { zh: s, en: '' };
+      }
+
+      // English quantity noun phrase
+      const enCleaned = s.replace(/^(?:where|with|and|or|vs\.?|versus|for|the|a|an)\s+/i, '').trim();
+      if (/^[A-Za-z][A-Za-z0-9\s\-]{3,52}$/.test(enCleaned) && enCleaned.split(/\s+/).length <= 7) {
+        return { zh: '', en: enCleaned };
+      }
+      return null;
     }
 
     const INLINE_FLATTEN_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'SPAN', 'MARK', 'DEL', 'INS', 'SMALL']);
@@ -843,11 +1021,9 @@ export function buildMainWorldHookSource() {
             out.push({ type: 'katex', el: node });
             continue;
           }
-          // Skip nested block lists inside <li>, code blocks, links, etc.
           if (node.tagName === 'UL' || node.tagName === 'OL' || node.tagName === 'P' ||
               node.tagName === 'CODE' || node.tagName === 'PRE' || node.tagName === 'A' ||
               node.tagName === 'DIV') {
-            // Check if a div/span is purely a KaTeX wrapper (not a prose block)
             if (node.tagName === 'DIV' && node.classList && node.classList.contains('katex-display')) {
               const k = node.querySelector && node.querySelector('.katex');
               if (k) out.push({ type: 'katex', el: k });
@@ -865,74 +1041,101 @@ export function buildMainWorldHookSource() {
     function harvestFormulaDefinitionsFromRoot(root) {
       if (!root || !settings.enableFormulaHover) return false;
       let learnedAny = false;
-      const blocks = root.querySelectorAll('p, li, td, blockquote');
+      const blocks = root.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, td, blockquote, .katex-display');
+      let blockOrder = 0;
       for (const blk of blocks) {
+        blockOrder++;
+        blk.__agyBlockOrder = blockOrder;
+        if (blk.classList && blk.classList.contains('katex-display')) {
+          continue; // Display equations consume definitions; they don't carry prose definitions
+        }
         const tokens = collectInlineTokensForHarvest(blk, []);
         for (let i = 0; i < tokens.length; i++) {
           if (tokens[i].type !== 'katex') continue;
           const katexEl = tokens[i].el;
+          katexEl.__agyBlockOrder = blockOrder;
           const tex = getKatexAnnotationTex(katexEl);
           if (!tex) continue;
 
-          const singleSym = parseSingleTexSymbol(tex);
-          const eqParsed = singleSym ? null : parseLeadingSymbolAndUnitFromEquationTex(tex);
+          const symList = parseSymbolListTex(tex);
+          const singleSym = symList.length === 1 ? symList[0] : null;
+          const eqParsed = symList.length === 0 ? parseLeadingSymbolAndUnitFromEquationTex(tex) : null;
+          const primaryTarget = singleSym || (eqParsed && eqParsed.lhsSym);
 
-          // Pattern H1: "$SYM$ 为/是/表示/denotes <meaning> [(<unit>)]"
-          if (singleSym && i + 1 < tokens.length && tokens[i + 1].type === 'text') {
+          // Pattern H1 (Highest priority = 3): "$SYM [= val unit]$ 为/是/表示/定义为 <meaning> [(<unit>) | ，<unit>]"
+          // NOTE: Strictly excludes "即为" (e.g. "乘阿伏伽德罗常数 $N_A = ...$ 即为空位数密度 $n_V$")!
+          if (primaryTarget && i + 1 < tokens.length && tokens[i + 1].type === 'text') {
             const afterTxt = tokens[i + 1].text || '';
-            const mDef = /^\s*(?:为|是|表示|代表|指|定义为|denotes|represents|is)\s*([^，,；;。.\n（(]{2,52})/.exec(afterTxt);
-            if (mDef) {
-              const meaning = mDef[1].trim();
-              let unitStr = '';
-              const remAfterMeaning = afterTxt.slice(mDef[0].length);
-              const plainParenUnit = /^\s*[（(]\s*([A-Za-zμΩÅ°0-9/^·⋅\-+⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+)\s*[）)]/.exec(remAfterMeaning);
-              if (plainParenUnit) {
-                const u = resolveUnitDefinition(plainParenUnit[1]);
-                if (u) unitStr = u.display;
-              } else if (/^\s*[（(]\s*$/.test(remAfterMeaning) && i + 2 < tokens.length && tokens[i + 2].type === 'katex') {
-                const uCand = cleanLatexFragmentToPlain(getKatexAnnotationTex(tokens[i + 2].el));
-                const u = resolveUnitDefinition(uCand);
-                if (u) unitStr = u.display;
-              }
-              const isCjk = /[\u4e00-\u9fff]/.test(meaning);
-              if (rememberSymbolDefinition(singleSym.canonical, {
-                zh: isCjk ? meaning : '',
-                en: isCjk ? '' : meaning,
-                unit: unitStr,
-              })) {
-                learnedAny = true;
-              }
-              continue;
-            }
-          }
-
-          // Pattern H2: Preceding appositive "<物理量名称> $SYM [= val unit]$" (works across <strong> boundaries!)
-          const targetSym = singleSym || (eqParsed && eqParsed.lhsSym);
-          if (targetSym && i > 0 && tokens[i - 1].type === 'text') {
-            const prevTxt = tokens[i - 1].text || '';
-            const zhLabel = extractTrailingChineseQuantityLabel(prevTxt);
-            const enLabel = zhLabel ? '' : extractTrailingEnglishQuantityLabel(prevTxt);
-            if (zhLabel || enLabel) {
-              const existing = sessionSymbols.get(targetSym.canonical);
-              if (!existing || (!existing.zh && zhLabel)) {
-                if (rememberSymbolDefinition(targetSym.canonical, {
-                  zh: zhLabel,
-                  en: enLabel,
-                  unit: (eqParsed && eqParsed.unitPretty) || '',
-                })) {
+            const mDef = /^\s*(?:为|是|表示|代表|指|定义为|denotes|represents|is)\s*([^，,；;。.\n（()）]{2,48})/.exec(afterTxt);
+            if (mDef && !/^\s*即为/.test(afterTxt)) {
+              let meaning = mDef[1].trim().replace(/[“”"「」]/g, '');
+              const isEquationH1 = !singleSym && !!eqParsed;
+              // Reject tautological continuations AND reject non-quantity boundary statements on coordinate instantiations (`$x = -1000\ \mu m$ 为左外端封闭边界`)
+              const okEqMeaning = !isEquationH1 || !/[\u4e00-\u9fff]/.test(meaning) || VALID_ZH_QUANTITY_HEAD_RE.test(meaning);
+              if (meaning.length >= 2 && okEqMeaning && !/^(?:该|此|其|无量纲|正比于|等于)/.test(meaning)) {
+                let unitStr = (eqParsed && eqParsed.unitPretty) || '';
+                const remAfterMeaning = afterTxt.slice(mDef[0].length);
+                if (!unitStr) {
+                  const plainUnit = /^\s*(?:[（(]\s*|[，,]\s*(?:单位\s*)?)([A-Za-zμΩÅ°0-9/^·⋅\-+⁰¹²³⁴⁵⁶⁷⁸⁹⁻()]+)\s*[）)；;。，,]?/.exec(remAfterMeaning);
+                  if (plainUnit) {
+                    const u = resolveUnitDefinition(plainUnit[1]);
+                    if (u) unitStr = u.display;
+                  } else if (
+                    /^\s*(?:[（(]\s*|[，,]\s*(?:单位\s*)?)$/.test(remAfterMeaning) &&
+                    i + 2 < tokens.length &&
+                    tokens[i + 2].type === 'katex'
+                  ) {
+                    const uCand = cleanLatexFragmentToPlain(getKatexAnnotationTex(tokens[i + 2].el));
+                    const u = resolveUnitDefinition(uCand);
+                    if (u) unitStr = u.display;
+                  }
+                }
+                const isCjk = /[\u4e00-\u9fff]/.test(meaning);
+                if (rememberSymbolDefinition(primaryTarget.canonical, {
+                  zh: isCjk ? meaning : '',
+                  en: isCjk ? '' : meaning,
+                  unit: unitStr,
+                }, blockOrder, 3)) {
                   learnedAny = true;
                 }
-              } else if (existing && !existing.unit && eqParsed && eqParsed.unitPretty) {
-                if (rememberSymbolDefinition(targetSym.canonical, { unit: eqParsed.unitPretty })) {
-                  learnedAny = true;
-                }
+                continue;
               }
             }
           }
 
-          // Pattern H3: Conditional symbol alias "若<条件>，则 $k_eff = k_m$"
+          // Pattern H2 (Priority = 2): Preceding clean physical-quantity noun appositive
+          const appositiveTargets = symList.length > 0 ? symList : (eqParsed && eqParsed.lhsSym ? [eqParsed.lhsSym] : []);
+          if (appositiveTargets.length > 0 && i > 0 && tokens[i - 1].type === 'text') {
+            const app = extractPrecedingQuantityAppositive(tokens[i - 1].text || '');
+            if (app && (app.zh || app.en)) {
+              // Also check trailing parenthesized unit right after `$SYM$` e.g. `空位数密度 $n_V$（$\mathrm{m^{-3}}$）` or `（单位 $\mathrm{s^{-1}}$）`
+              let unitStr = (eqParsed && eqParsed.unitPretty) || '';
+              if (!unitStr && i + 1 < tokens.length && tokens[i + 1].type === 'text') {
+                const afterT = tokens[i + 1].text || '';
+                if (
+                  /^\s*[（(]\s*(?:(?:[A-Za-z][A-Za-z0-9\s\-/']{2,36}[，,]\s*)?单位\s*[：:]?\s*)?$/.test(afterT) &&
+                  i + 2 < tokens.length &&
+                  tokens[i + 2].type === 'katex'
+                ) {
+                  const u = resolveUnitDefinition(cleanLatexFragmentToPlain(getKatexAnnotationTex(tokens[i + 2].el)));
+                  if (u) unitStr = u.display;
+                }
+              }
+              for (const symObj of appositiveTargets) {
+                if (rememberSymbolDefinition(symObj.canonical, {
+                  zh: app.zh,
+                  en: app.en,
+                  unit: unitStr,
+                }, blockOrder, 2)) {
+                  learnedAny = true;
+                }
+              }
+            }
+          }
+
+          // Pattern H3 (Priority = 2): Conditional symbol alias "若<条件>，则 $k_eff = k_m$"
           if (eqParsed && eqParsed.lhsSym && eqParsed.rhsSym) {
-            const knownLeft = sessionSymbols.get(eqParsed.lhsSym.canonical);
+            const knownLeft = lookupSymbolDefinition(eqParsed.lhsSym.canonical, blockOrder);
             const knownRight = sessionSymbols.get(eqParsed.rhsSym.canonical);
             if (knownLeft && !knownRight) {
               let condPrefix = '';
@@ -953,7 +1156,7 @@ export function buildMainWorldHookSource() {
                 if (rememberSymbolDefinition(eqParsed.rhsSym.canonical, {
                   zh: aliasDesc,
                   unit: knownLeft.unit || '',
-                })) {
+                }, blockOrder, 2)) {
                   learnedAny = true;
                 }
               }
@@ -1012,7 +1215,42 @@ export function buildMainWorldHookSource() {
       }
 
       let baseStr = '';
-      if (supsub) {
+      let accentHint = '';
+      const accentEl = (el.classList.contains('katex-accent') || el.classList.contains('accent'))
+        ? el
+        : (baseNodes.length === 1 && (baseNodes[0].classList.contains('katex-accent') || baseNodes[0].classList.contains('accent'))
+          ? baseNodes[0]
+          : null);
+      if (accentEl) {
+        const vtAcc = getDirectChildElements(accentEl).find((c) => c.classList.contains('vlist-t'));
+        const vrAcc = vtAcc && getDirectChildElements(vtAcc).find((c) => c.classList.contains('vlist-r'));
+        const vlAcc = vrAcc && getDirectChildElements(vrAcc).find((c) => c.classList.contains('vlist'));
+        if (vlAcc) {
+          for (const row of getDirectChildElements(vlAcc)) {
+            if (row.classList.contains('svg-align')) {
+              accentHint = 'wide';
+              continue;
+            }
+            for (const ch of getDirectChildElements(row)) {
+              if (ch.classList.contains('pstrut')) continue;
+              if (ch.classList.contains('accent-body')) {
+                const ab = cleanKatexText(ch);
+                if (ab.includes('~') || ab.includes('˜')) accentHint = '\u0303';
+                else if (ab.includes('^') || ab.includes('ˆ')) accentHint = '\u0302';
+                else if (ab.includes('¯') || ab.includes('ˉ')) accentHint = '\u0304';
+                else if (ab.includes('˙') || ab.includes('.')) accentHint = '\u0307';
+                else accentHint = 'wide';
+              } else {
+                baseStr += cleanKatexText(ch);
+              }
+            }
+          }
+        }
+        if (accentHint && accentHint !== 'wide') {
+          baseStr = baseStr + accentHint;
+          accentHint = '';
+        }
+      } else if (supsub) {
         baseStr = baseNodes.map(retrieveUnitTextRecursive).join('');
       } else {
         baseStr = cleanKatexText(el);
@@ -1042,6 +1280,7 @@ export function buildMainWorldHookSource() {
         base: baseStr,
         sub,
         sup,
+        accentHint,
         isUpright: hasUpright && !hasItalicLatin,
         hasItalicLatin,
       };
@@ -1121,15 +1360,102 @@ export function buildMainWorldHookSource() {
       }
     }
 
-    function decorateKatexAtomContainer(container, isWholeFormulaPureUnit) {
+    function getDirectChildElements(el) {
+      return Array.from(el && el.childNodes ? el.childNodes : []).filter((n) => n.nodeType === 1);
+    }
+
+    function extractDirectFractionContainers(mfracEl) {
+      // Walk strictly `.mfrac > .vlist-t > .vlist-r > .vlist > span` -> direct `.mord` or `.katex-sizing > .mord`
+      // NEVER descend into `.msupsub` (prevents subscript `f` in `G_{f,Va}` from being mis-tagged!)
+      const out = [];
+      const vt = getDirectChildElements(mfracEl).find((c) => c.classList.contains('vlist-t'));
+      if (!vt) return out;
+      const vr = getDirectChildElements(vt).find((c) => c.classList.contains('vlist-r'));
+      if (!vr) return out;
+      const vlist = getDirectChildElements(vr).find((c) => c.classList.contains('vlist'));
+      if (!vlist) return out;
+      for (const row of getDirectChildElements(vlist)) {
+        if (row.classList.contains('vlist-s')) continue;
+        for (const ch of getDirectChildElements(row)) {
+          if (ch.classList.contains('pstrut') || ch.classList.contains('frac-line')) continue;
+          if (ch.classList.contains('mord')) {
+            out.push(ch);
+          } else if (ch.classList.contains('katex-sizing')) {
+            const innerMord = getDirectChildElements(ch).find((g) => g.classList.contains('mord'));
+            if (innerMord) out.push(innerMord);
+          }
+        }
+      }
+      return out;
+    }
+
+    function extractDirectUnderbraceBody(wrapperEl) {
+      // Handles KaTeX 0.19 `.minner.munder`, `.mover`, `.op-limits` (`\underbrace`, `\overbrace`, `\underset`, `\overset`)
+      const out = [];
+      const vt = getDirectChildElements(wrapperEl).find((c) => c.classList.contains('vlist-t'));
+      if (!vt) return out;
+      const vr = getDirectChildElements(vt).find((c) => c.classList.contains('vlist-r'));
+      if (!vr) return out;
+      const vlist = getDirectChildElements(vr).find((c) => c.classList.contains('vlist'));
+      if (!vlist) return out;
+      for (const row of getDirectChildElements(vlist)) {
+        if (row.classList.contains('vlist-s') || row.classList.contains('svg-align')) continue;
+        for (const ch of getDirectChildElements(row)) {
+          if (ch.classList.contains('pstrut') || ch.classList.contains('svg-align') || ch.classList.contains('katex-stretchy')) {
+            continue;
+          }
+          if (ch.classList.contains('munder') || ch.classList.contains('mover') || ch.classList.contains('op-limits')) {
+            out.push(...extractDirectUnderbraceBody(ch));
+          } else if (ch.classList.contains('katex-sizing')) {
+            const innerMord = getDirectChildElements(ch).find((g) => g.classList.contains('mord'));
+            if (innerMord) out.push(innerMord);
+          } else if (ch.classList.contains('mord') || ch.classList.contains('minner')) {
+            if (getDirectChildElements(ch).some((g) => g.classList.contains('vlist-t'))) {
+              out.push(...extractDirectUnderbraceBody(ch));
+            } else {
+              out.push(ch);
+            }
+          }
+        }
+      }
+      return out;
+    }
+
+    function extractDirectSqrtBodies(sqrtEl) {
+      const out = [];
+      const vt = getDirectChildElements(sqrtEl).find((c) => c.classList.contains('vlist-t'));
+      if (!vt) return out;
+      const vr = getDirectChildElements(vt).find((c) => c.classList.contains('vlist-r'));
+      if (!vr) return out;
+      const vlist = getDirectChildElements(vr).find((c) => c.classList.contains('vlist'));
+      if (!vlist) return out;
+      for (const row of getDirectChildElements(vlist)) {
+        if (row.classList.contains('vlist-s')) continue;
+        for (const ch of getDirectChildElements(row)) {
+          if (ch.classList.contains('pstrut') || ch.classList.contains('hide-tail')) {
+            continue;
+          }
+          if (ch.classList.contains('mord')) {
+            out.push(ch);
+          }
+        }
+      }
+      return out;
+    }
+
+    function decorateKatexAtomContainer(container, isWholeFormulaPureUnit, atOrder = null) {
       if (!container || container.nodeType !== 1) return;
-      const children = Array.from(container.childNodes || []).filter((n) => n.nodeType === 1);
+      // Ironclad subscript/superscript guard: NEVER decorate atoms inside `.msupsub`!
+      if (container.closest && container.closest('.msupsub')) return;
+
+      const children = getDirectChildElements(container);
       let i = 0;
       while (i < children.length) {
         const el = children[i];
         if (
           el.classList.contains('katex-strut') ||
           el.classList.contains('mspace') ||
+          el.classList.contains('msupsub') ||
           el.hasAttribute('data-agy-unit') ||
           el.hasAttribute('data-agy-sym')
         ) {
@@ -1137,15 +1463,61 @@ export function buildMainWorldHookSource() {
           continue;
         }
 
-        // 1. Recurse into fractions (`.mfrac`), square roots (`.msqrt`), or parenthesized `.mord.mtight` containers
-        const mfrac = el.classList.contains('mfrac') ? el : (el.querySelector && el.querySelector(':scope > .mfrac'));
-        if (mfrac || (el.querySelector && el.querySelector('.mfrac'))) {
-          const fracContainers = el.querySelectorAll(
-            '.mfrac .vlist-r > .vlist > span > .mord, .mfrac .vlist-r > .vlist > span > .katex-sizing > .mord',
-          );
-          for (const fc of fracContainers) {
-            decorateKatexAtomContainer(fc, false);
+        // 1A. Recurse into `\underbrace` / `\overbrace` / `\underset` (`.munder`, `.mover`, `.op-limits`) BEFORE plain `.minner`!
+        const directMunder = (el.classList.contains('munder') || el.classList.contains('mover') || el.classList.contains('op-limits'))
+          ? el
+          : getDirectChildElements(el).find((c) => c.classList.contains('munder') || c.classList.contains('mover') || c.classList.contains('op-limits'));
+        if (directMunder) {
+          for (const ub of extractDirectUnderbraceBody(directMunder)) {
+            decorateKatexAtomContainer(ub, false, atOrder);
           }
+          i++;
+          continue;
+        }
+
+        // 1B. Recurse into `\sqrt{...}` radicand
+        if (el.classList.contains('sqrt')) {
+          for (const sq of extractDirectSqrtBodies(el)) {
+            decorateKatexAtomContainer(sq, false, atOrder);
+          }
+          i++;
+          continue;
+        }
+
+        // 1C. Recurse into `\left(...\right)` / `\left[...\right]` (`.minner`)
+        if (el.classList.contains('minner')) {
+          decorateKatexAtomContainer(el, false, atOrder);
+          i++;
+          continue;
+        }
+
+        // 1D. Recurse into direct `.mfrac` numerator/denominator ONLY (zero `.msupsub` leakage!)
+        const directMfrac = el.classList.contains('mfrac')
+          ? el
+          : getDirectChildElements(el).find((c) => c.classList.contains('mfrac'));
+        if (directMfrac) {
+          for (const fc of extractDirectFractionContainers(directMfrac)) {
+            decorateKatexAtomContainer(fc, false, atOrder);
+          }
+          i++;
+          continue;
+        }
+
+        // 1E. Recurse into nested grouping `<span class="mord">` containing `.minner` / `.mfrac` / `.sqrt` / `.munder` without `.msupsub`
+        const elKids = getDirectChildElements(el);
+        const hasDirectSupSub = elKids.some((c) => c.classList.contains('msupsub'));
+        if (
+          !hasDirectSupSub &&
+          elKids.some((c) =>
+            c.classList.contains('minner') ||
+            c.classList.contains('mfrac') ||
+            c.classList.contains('sqrt') ||
+            c.classList.contains('munder') ||
+            c.classList.contains('mover') ||
+            c.classList.contains('op-limits'),
+          )
+        ) {
+          decorateKatexAtomContainer(el, false, atOrder);
           i++;
           continue;
         }
@@ -1159,7 +1531,6 @@ export function buildMainWorldHookSource() {
             maxEnd++;
           }
           for (let candEnd = maxEnd - 1; candEnd >= i; candEnd--) {
-            // Trim trailing mspace or dangling operator/open-paren
             if (isUnitJoinerSpan(children[candEnd]) && cleanKatexText(children[candEnd]) !== ')') {
               continue;
             }
@@ -1169,8 +1540,6 @@ export function buildMainWorldHookSource() {
             const uDef = resolveUnitDefinition(rawUnitStr);
             if (!uDef) continue;
 
-            // Guard single-character upright letters (A, V, W, J, K, C, N, s, m, g, h):
-            // accept when preceded by numeric value, inside pure-unit expression `(\mathrm{s})`, or multi-char/compound!
             if (uDef.unitKey.length === 1) {
               let prevNonSpace = null;
               for (let p = i - 1; p >= 0; p--) {
@@ -1200,7 +1569,6 @@ export function buildMainWorldHookSource() {
               el.setAttribute('data-agy-unit', bestUnitDef.display);
               el.setAttribute('data-agy-title', titleStr);
             } else {
-              // Merge sibling unit spans into ONE unified DOM element!
               const wrapper = document.createElement('span');
               wrapper.className = 'mord agy-unit-merged';
               wrapper.setAttribute('data-agy-unit', bestUnitDef.display);
@@ -1225,11 +1593,12 @@ export function buildMainWorldHookSource() {
             const mergedSym = curTxt + nextParts.base +
               (nextParts.sub ? `_${nextParts.sub}` : '') +
               (nextParts.sup ? `^${nextParts.sup}` : '');
-            const symDef = lookupSymbolDefinition(mergedSym);
+            const symDef = lookupSymbolDefinition(mergedSym, atOrder);
             if (symDef) {
               const wrapSym = document.createElement('span');
               wrapSym.className = 'mord agy-sym-merged';
               wrapSym.setAttribute('data-agy-sym', mergedSym);
+              if (atOrder !== null) wrapSym.setAttribute('data-agy-order', String(atOrder));
               wrapSym.setAttribute('data-agy-title', serializeSymbolDefinition(symDef));
               container.insertBefore(wrapSym, el);
               wrapSym.appendChild(el);
@@ -1253,15 +1622,20 @@ export function buildMainWorldHookSource() {
           !/^[0-9.,]+$/.test(curTxt)
         ) {
           const parts = extractAtomPartsFromKatexSpan(el);
-          if (parts && parts.base && /^[A-Za-z\u0391-\u03c9ℓℏ]{1,2}$/.test(parts.base)) {
-            const canonicalSym = parts.base +
-              (parts.sub ? `_${parts.sub}` : '') +
-              (parts.sup ? `^${parts.sup}` : '');
-            const symDef = lookupSymbolDefinition(canonicalSym);
-            if (symDef) {
-              el.setAttribute('data-agy-sym', canonicalSym);
-              el.setAttribute('data-agy-title', serializeSymbolDefinition(symDef));
-              stats.formulaSymbolCount++;
+          if (parts && parts.base && /^[A-Za-z\u0391-\u03c9ℓℏ][\u0300-\u036f\u20d7]?$/.test(parts.base)) {
+            const suffix = (parts.sub ? `_${parts.sub}` : '') + (parts.sup ? `^${parts.sup}` : '');
+            const candidates = parts.accentHint === 'wide'
+              ? [parts.base + '\u0303' + suffix, parts.base + '\u0302' + suffix, parts.base + suffix]
+              : [parts.base + suffix];
+            for (const candSym of candidates) {
+              const symDef = lookupSymbolDefinition(candSym, atOrder);
+              if (symDef) {
+                el.setAttribute('data-agy-sym', candSym);
+                if (atOrder !== null) el.setAttribute('data-agy-order', String(atOrder));
+                el.setAttribute('data-agy-title', serializeSymbolDefinition(symDef));
+                stats.formulaSymbolCount++;
+                break;
+              }
             }
           }
         }
@@ -1286,19 +1660,31 @@ export function buildMainWorldHookSource() {
         if (processedKatexGen.get(kEl) === symbolGen) continue;
         const kHtml = kEl.querySelector('.katex-html');
         if (!kHtml) continue;
+        // Resolve blockOrder from kEl or its closest block ancestor for section-scoped symbol lookup
+        let atOrder = kEl.__agyBlockOrder ?? null;
+        if (atOrder === null) {
+          let anc = kEl.parentElement;
+          while (anc && anc !== root) {
+            if (anc.__agyBlockOrder !== undefined) {
+              atOrder = anc.__agyBlockOrder;
+              break;
+            }
+            anc = anc.parentElement;
+          }
+        }
         const rawTex = getKatexAnnotationTex(kEl);
         const pureUnitCheck = resolveUnitDefinition(cleanLatexFragmentToPlain(rawTex));
         if (!kHtml.hasAttribute('data-agy-stitched')) {
           stitchCrossBaseKatexUnits(kHtml);
           kHtml.setAttribute('data-agy-stitched', '1');
         }
-        const bases = kHtml.querySelectorAll(':scope > .katex-base');
+        const bases = getDirectChildElements(kHtml).filter((c) => c.classList.contains('katex-base'));
         if (bases.length > 0) {
           for (const b of bases) {
-            decorateKatexAtomContainer(b, !!pureUnitCheck);
+            decorateKatexAtomContainer(b, !!pureUnitCheck, atOrder);
           }
         } else {
-          decorateKatexAtomContainer(kHtml, !!pureUnitCheck);
+          decorateKatexAtomContainer(kHtml, !!pureUnitCheck, atOrder);
         }
         processedKatexGen.set(kEl, symbolGen);
       }
@@ -2442,7 +2828,9 @@ export function buildMainWorldHookSource() {
 
       let def = null;
       if (symKey) {
-        const latestSym = lookupSymbolDefinition(symKey);
+        const orderAttr = target.getAttribute('data-agy-order');
+        const atOrder = orderAttr !== null ? parseInt(orderAttr, 10) : null;
+        const latestSym = lookupSymbolDefinition(symKey, Number.isFinite(atOrder) ? atOrder : null);
         if (latestSym) {
           const rawSer = serializeSymbolDefinition(latestSym);
           def = parseRawDefinition(symKey, rawSer);
@@ -2901,7 +3289,7 @@ export function buildMainWorldHookSource() {
     }
 
     globalThis.__AGY_ABBR_HOVER__ = {
-      version: '1.2.1',
+      version: '1.3.0',
       getStatus: () => ({
         enabled: settings.enabled !== false,
         enableFormulaHover: settings.enableFormulaHover !== false,

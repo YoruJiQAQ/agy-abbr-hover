@@ -830,6 +830,176 @@ async function runDomAndReuseTests() {
 
     console.log('[PASS] 6. Screenshot conversation regression (real async MutationObserver zero-truncation + bold formulas + RTT/FAST/BSS/Co–e⁻/ΔZ_k^*)');
   }
+
+  // Test 7: v1.3.0 Formula precision, protected constants, subscript isolation, .minner/.munder/.sqrt/.katex-accent, & scoped G_m
+  if (katex) {
+    const { doc, api } = bootEngineInVm({ hoverDelayMs: 0 });
+    const root = doc.createElement('div');
+    root.setAttribute('data-markdown-root', '');
+    doc.body.appendChild(root);
+
+    function km(tex, displayMode = false) {
+      const w = doc.createElement('span');
+      w.innerHTML = katex.renderToString(tex, { displayMode, output: 'htmlAndMathml' });
+      return w.firstChild;
+    }
+
+    async function hoverInfo(el) {
+      doc.dispatchEvent({ type: 'pointerover', target: el });
+      await new Promise((r) => setTimeout(r, 15));
+      const card = doc.body.querySelector('.agy-abbr-card');
+      return {
+        term: card?.querySelector('.agy-abbr-term')?.textContent || '',
+        en: card?.querySelector('.agy-abbr-en')?.textContent || '',
+        zh: card?.querySelector('.agy-abbr-zh')?.textContent || '',
+        note: card?.querySelector('.agy-abbr-note')?.textContent || '',
+      };
+    }
+
+    // 7A: Coordinate instantiation must NOT overwrite `x`, while `N_A` & `n_V` capture nested-brace units
+    const p1 = doc.createElement('p');
+    p1.appendChild(km(String.raw`x = -1000\ \mu\mathrm{m}`));
+    p1.appendChild(doc.createTextNode(' 为左外端封闭边界；空位位点分数 '));
+    p1.appendChild(km(String.raw`y_{\mathrm{Va}}`));
+    p1.appendChild(doc.createTextNode('（毕业论文记作 '));
+    p1.appendChild(km('y_V'));
+    p1.appendChild(doc.createTextNode('），再乘阿伏伽德罗常数 '));
+    p1.appendChild(km(String.raw`N_{\mathrm{A}} = 6.02214\times 10^{23}\ \mathrm{mol^{-1}}`));
+    p1.appendChild(doc.createTextNode(' 即为空位数密度 '));
+    p1.appendChild(km('n_V'));
+    p1.appendChild(doc.createTextNode('（'));
+    p1.appendChild(km(String.raw`\mathrm{m^{-3}}`));
+    p1.appendChild(doc.createTextNode('）。'));
+    root.appendChild(p1);
+
+    // 7B: Exact bug-report prose (`R` protected, `μ_Va` not polluted, H1 with comma-separated unit)
+    const p2 = doc.createElement('p');
+    p2.appendChild(doc.createTextNode('热平衡态（'));
+    p2.appendChild(km(String.raw`\mu_{\mathrm{Va}} = 0`));
+    p2.appendChild(doc.createTextNode('）下，非构型自由能代价 '));
+    p2.appendChild(km(String.raw`G_{f,\mathrm{Va}} = H_{f,\mathrm{Va}} - T S_{f,\mathrm{Va}}`));
+    p2.appendChild(doc.createTextNode('（'));
+    p2.appendChild(km(String.raw`H_{f,\mathrm{Va}}`));
+    p2.appendChild(doc.createTextNode(' 为空位形成焓，'));
+    p2.appendChild(km(String.raw`\mathrm{J/mol}`));
+    p2.appendChild(doc.createTextNode('；'));
+    p2.appendChild(km(String.raw`S_{f,\mathrm{Va}}`));
+    p2.appendChild(doc.createTextNode(' 为空位形成振动熵，'));
+    p2.appendChild(km(String.raw`\mathrm{J/(mol\cdot K)}`));
+    p2.appendChild(doc.createTextNode('），给出玻尔兹曼平衡分布（'));
+    const kRInline = km(String.raw`R = 8.31446\ \mathrm{J/(mol\cdot K)}`);
+    p2.appendChild(kRInline);
+    p2.appendChild(doc.createTextNode(' 为摩尔气体常数）：'));
+    root.appendChild(p2);
+
+    // Display Eq 1: `\exp\left(-\frac{G_{f,\mathrm{Va}}}{RT}\right)` (tests .minner + subscript isolation)
+    const d1Wrap = doc.createElement('div');
+    const d1 = km(
+      String.raw`y_{\mathrm{Va}}^{\mathrm{eq}} = \exp\left(-\frac{G_{f,\mathrm{Va}}}{RT}\right) = \exp\left(\frac{S_{f,\mathrm{Va}}}{R}\right)\exp\left(-\frac{H_{f,\mathrm{Va}}}{RT}\right)`,
+      true,
+    );
+    d1Wrap.appendChild(d1);
+    root.appendChild(d1Wrap);
+
+    // §2.1 defines `G_m` as `迁移鞍点自由能垒`, plus `f`, `a_0^2`, `\nu_0`
+    const p3 = doc.createElement('p');
+    p3.appendChild(doc.createTextNode('原子越过迁移鞍点自由能垒 '));
+    p3.appendChild(km(String.raw`G_m = H_m - T S_m`));
+    p3.appendChild(doc.createTextNode('，乘以几何相关因子 '));
+    p3.appendChild(km('f'));
+    p3.appendChild(doc.createTextNode('、晶格常数平方 '));
+    p3.appendChild(km('a_0^2'));
+    p3.appendChild(doc.createTextNode(' 与振动频率 '));
+    p3.appendChild(km(String.raw`\nu_0`));
+    p3.appendChild(doc.createTextNode('：'));
+    root.appendChild(p3);
+
+    // Display Eq 2: `\underbrace{\exp\left(-\frac{G_{f,\mathrm{Va}}}{RT}\right)}` & `\underbrace{\exp\left(-\frac{G_m}{RT}\right)}`
+    const d2Wrap = doc.createElement('div');
+    const d2 = km(
+      String.raw`D^{*,0} = f\, a_0^2\, \nu_0 \cdot \underbrace{\exp\left(-\frac{G_{f,\mathrm{Va}}}{RT}\right)}_{\text{即 } y_{\mathrm{Va}}^{\mathrm{eq}}} \cdot \underbrace{\exp\left(-\frac{G_m}{RT}\right)}_{\text{越过迁移势垒的概率}}`,
+      true,
+    );
+    d2Wrap.appendChild(d2);
+    root.appendChild(d2Wrap);
+
+    // §2.3 redefines `G_m` as `固溶体摩尔吉布斯自由能`, introduces bilingual `Φ`, symbol list `L_0(T), L_1(T)`, `\widetilde{D}_{\mathrm{FSA}}`, and `\sqrt{D_0^*/k_m}`
+    const p4 = doc.createElement('p');
+    p4.appendChild(doc.createTextNode('无量纲比例系数即为热力学因子（Darken thermodynamic factor）'));
+    p4.appendChild(km(String.raw`\Phi`));
+    p4.appendChild(doc.createTextNode('，由固溶体摩尔吉布斯自由能 '));
+    p4.appendChild(km('G_m'));
+    p4.appendChild(doc.createTextNode(' 决定；相互作用参数 '));
+    p4.appendChild(km(String.raw`L_0(T), L_1(T)`));
+    p4.appendChild(doc.createTextNode('；若降至 '));
+    p4.appendChild(km(String.raw`\Phi < 0`));
+    p4.appendChild(doc.createTextNode(' 则调幅分解；互扩散系数 '));
+    const kDTilde = km(String.raw`\widetilde{D}_{\mathrm{FSA}}`);
+    p4.appendChild(kDTilde);
+    p4.appendChild(doc.createTextNode('，空位扩散系数 '));
+    p4.appendChild(km(String.raw`D_0^*`));
+    p4.appendChild(doc.createTextNode('，空位特征扩散长度 '));
+    const kSqrt = km(String.raw`L_0 = \sqrt{D_0^*/k_m}`);
+    p4.appendChild(kSqrt);
+    p4.appendChild(doc.createTextNode('。'));
+    root.appendChild(p4);
+
+    // Display Eq 3 in §2.3 using redefined `G_m` & `Φ`
+    const d3Wrap = doc.createElement('div');
+    const d3 = km(
+      String.raw`\Phi(X_{\mathrm{Cu}}, T) = \frac{X_{\mathrm{Cu}}(1 - X_{\mathrm{Cu}})}{RT}\,\frac{\partial^2 G_m}{\partial X_{\mathrm{Cu}}^2}`,
+      true,
+    );
+    d3Wrap.appendChild(d3);
+    root.appendChild(d3Wrap);
+
+    api.enhanceRoot(root);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const st = api.getStatus();
+    // Zero garbage extractions
+    assert.equal(st.sessionSymbols['x'], undefined, 'x = -1000 μm boundary must NOT overwrite x');
+    assert.equal(st.sessionSymbols['y_V'], undefined, '毕业论文记作 y_V must NOT pollute y_V');
+    assert.equal(st.sessionSymbols['μ_Va'], undefined, '热平衡态（μ_Va = 0） must NOT pollute μ_Va');
+    assert.equal(st.sessionSymbols['R']?.zh, '摩尔气体常数');
+    assert.equal(st.sessionSymbols['R']?.unit, 'J/(mol·K)');
+    assert.equal(st.sessionSymbols['N_A']?.zh, '阿伏伽德罗常数');
+    assert.equal(st.sessionSymbols['N_A']?.unit, 'mol⁻¹');
+    assert.equal(st.sessionSymbols['n_V']?.zh, '空位数密度');
+    assert.equal(st.sessionSymbols['n_V']?.unit, 'm⁻³');
+    assert.equal(st.sessionSymbols['Φ']?.zh, '热力学因子');
+    assert.equal(st.sessionSymbols['Φ']?.en, 'Darken thermodynamic factor');
+    assert.equal(st.sessionSymbols['L_1']?.zh, '相互作用参数');
+
+    // Display Eq 1: inside `\left(...\right)` decorated, AND zero `f` subscript leakage!
+    const d1Syms = d1.querySelectorAll('[data-agy-sym]').map((e) => e.getAttribute('data-agy-sym'));
+    for (const s of ['G_f,Va', 'S_f,Va', 'H_f,Va', 'R', 'T']) {
+      assert.ok(d1Syms.includes(s), `Display Eq 1 must decorate ${s} inside \\left(...\\right) (got ${d1Syms.join(', ')})`);
+    }
+    assert.ok(!d1Syms.includes('f'), `Subscript 'f' inside G_{f,Va} MUST NOT be decorated as geometry factor f (got ${d1Syms.join(', ')})`);
+
+    // Display Eq 2: `\underbrace` bodies decorated + §2.1 scoped `G_m` = `迁移鞍点自由能垒`
+    const d2Gm = d2.querySelector('[data-agy-sym="G_m"]');
+    assert.ok(d2Gm, 'G_m inside \\underbrace must be decorated');
+    assert.ok(d2.querySelector('[data-agy-sym="G_f,Va"]'), 'G_f,Va inside \\underbrace must be decorated');
+    assert.equal((await hoverInfo(d2Gm)).zh, '迁移鞍点自由能垒', '§2.1 G_m must resolve to migration barrier');
+
+    // Display Eq 3: §2.3 scoped `G_m` = `固溶体摩尔吉布斯自由能`, `R` card shows bilingual + J/(mol·K)
+    const d3Gm = d3.querySelector('[data-agy-sym="G_m"]');
+    assert.ok(d3Gm, 'G_m in §2.3 display eq must be decorated');
+    assert.equal((await hoverInfo(d3Gm)).zh, '固溶体摩尔吉布斯自由能', '§2.3 G_m must resolve to molar Gibbs free energy');
+    const rCard = await hoverInfo(d3.querySelector('[data-agy-sym="R"]'));
+    assert.equal(rCard.zh, '摩尔气体常数');
+    assert.equal(rCard.en, 'Universal gas constant');
+    assert.ok(rCard.note.includes('J/(mol·K)'));
+
+    // Accented `\widetilde{D}_{\mathrm{FSA}}` & `\sqrt{D_0^*/k_m}` decorated!
+    assert.ok(kDTilde.querySelector('[data-agy-sym="D̃_FSA"]'), '\\widetilde{D}_{\\mathrm{FSA}} must be decorated via .katex-accent');
+    assert.ok(kSqrt.querySelector('[data-agy-sym="D_0^*"]'), 'D_0^* inside \\sqrt must be decorated');
+    assert.ok(kSqrt.querySelector('[data-agy-sym="k_m"]'), 'k_m inside \\sqrt must be decorated');
+
+    console.log('[PASS] 7. v1.3.0 formula precision, protected constants, subscript isolation, .minner/.munder/.sqrt/.katex-accent & section-scoped G_m');
+  }
 }
 
 function runAsarCoexistenceTests() {
