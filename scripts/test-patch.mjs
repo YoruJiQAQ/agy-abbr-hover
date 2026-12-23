@@ -96,12 +96,35 @@ function createMiniDom() {
     }
   }
 
+  const activeObservers = [];
+  function enqueueMutation(record) {
+    for (const obs of activeObservers) {
+      obs._queue.push(record);
+      if (!obs._scheduled) {
+        obs._scheduled = true;
+        queueMicrotask(() => {
+          obs._scheduled = false;
+          const batch = obs._queue.splice(0, obs._queue.length);
+          if (batch.length > 0 && obs._connected) obs._cb(batch, obs);
+        });
+      }
+    }
+  }
+
   class MiniText extends MiniNode {
     constructor(data) {
       super(3);
-      this.data = String(data);
+      this._data = String(data);
     }
-    get textContent() { return this.data; }
+    get data() { return this._data; }
+    set data(v) {
+      const next = String(v);
+      if (next !== this._data) {
+        this._data = next;
+        enqueueMutation({ type: 'characterData', target: this });
+      }
+    }
+    get textContent() { return this._data; }
     set textContent(v) { this.data = String(v); }
   }
 
@@ -384,16 +407,32 @@ function createMiniDom() {
   doc.documentElement.appendChild(doc.head);
   doc.documentElement.appendChild(doc.body);
 
-  return { doc, MiniElement, MiniText };
+  return { doc, MiniElement, MiniText, activeObservers };
 }
 
 function bootEngineInVm(settingOverrides = {}) {
-  const { doc } = createMiniDom();
+  const { doc, activeObservers } = createMiniDom();
   const glossary = JSON.parse(fs.readFileSync(getGlossaryPath(), 'utf8'));
   const settings = Object.assign(
     JSON.parse(fs.readFileSync(getSettingsPath(), 'utf8')),
     settingOverrides,
   );
+
+  class RealMiniMutationObserver {
+    constructor(cb) {
+      this._cb = cb;
+      this._queue = [];
+      this._scheduled = false;
+      this._connected = false;
+    }
+    observe() {
+      this._connected = true;
+      if (!activeObservers.includes(this)) activeObservers.push(this);
+    }
+    disconnect() {
+      this._connected = false;
+    }
+  }
 
   const sandbox = {
     globalThis: null,
@@ -404,7 +443,7 @@ function bootEngineInVm(settingOverrides = {}) {
     },
     document: doc,
     navigator: { clipboard: { writeText: async () => {} } },
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: RealMiniMutationObserver,
     requestAnimationFrame: (fn) => fn(),
     setTimeout,
     clearTimeout,
@@ -685,6 +724,111 @@ async function runDomAndReuseTests() {
     assert.equal(p.querySelectorAll('[data-agy-unit]').length, 0, 'Units must not wrap when enableFormulaHover=false');
     assert.equal(p.querySelectorAll('[data-agy-abbr="PFZ"]').length, 1, 'Abbreviations must remain active');
     console.log('[PASS] 5. Optional enableFormulaHover=false toggle cleanly isolates formula/unit hover');
+  }
+
+  // Test 6: Exact bug-report screenshot regression (with REAL async MutationObserver firing characterData!)
+  {
+    const { doc, api } = bootEngineInVm({ hoverDelayMs: 0 });
+    const root = doc.createElement('div');
+    root.setAttribute('data-markdown-root', '');
+    doc.body.appendChild(root);
+
+    function km(tex) {
+      if (!katex) return doc.createTextNode(tex);
+      const w = doc.createElement('span');
+      w.innerHTML = katex.renderToString(tex, { output: 'htmlAndMathml' });
+      return w.firstChild;
+    }
+
+    // 6A: The exact 3 bold spans that were previously truncated by self-triggered characterData!
+    const pTrunc = doc.createElement('p');
+    const b1 = doc.createElement('strong');
+    b1.textContent = '§2 空位热力学 / CALPHAD / 示踪扩散系数与迁移率关系';
+    const b2 = doc.createElement('strong');
+    b2.textContent = '§6 450 °C 成分剖面对比（简化定稿图 1）';
+    const b3 = doc.createElement('strong');
+    b3.textContent = '正式进入电脉冲（EP）Cu–Ni 模拟（最终核心目标）';
+    pTrunc.appendChild(b1);
+    pTrunc.appendChild(doc.createTextNode('、'));
+    pTrunc.appendChild(b2);
+    pTrunc.appendChild(doc.createTextNode('；'));
+    pTrunc.appendChild(b3);
+    root.appendChild(pTrunc);
+
+    // 6B: Chinese-prefix parentheses "(RTT, Reynolds Transport Theorem)" + FAST + BSS + Co–e⁻ / Ct–e⁻ + 1D
+    const pAbbrs = doc.createElement('p');
+    pAbbrs.appendChild(doc.createTextNode('基于雷诺输运定理（RTT, Reynolds Transport Theorem）定位了论文中晶格速度 '));
+    const kv = km('v');
+    pAbbrs.appendChild(kv);
+    pAbbrs.appendChild(doc.createTextNode('；以实测 FAST 平均剖面验证 Darken vs. BSS 极限与 Co–e⁻ / Ct–e⁻ 1D 扩散。'));
+    root.appendChild(pAbbrs);
+
+    // 6C: Bold-wrapped formula symbols (k_m, \rho_d, G_EP, k_eff) & post-bold formula (f_k^EM = F \Delta Z_k^* E)
+    const li1 = doc.createElement('li');
+    const bKm = doc.createElement('strong');
+    bKm.appendChild(doc.createTextNode('Cu-Ni 稳态源汇 '));
+    const kKm = km('k_m');
+    bKm.appendChild(kKm);
+    bKm.appendChild(doc.createTextNode('（及对应位错密度 '));
+    const kRho = km(String.raw`\rho_d`);
+    bKm.appendChild(kRho);
+    bKm.appendChild(doc.createTextNode('）'));
+    li1.appendChild(bKm);
+    root.appendChild(li1);
+
+    const li2 = doc.createElement('li');
+    li2.appendChild(doc.createTextNode('你的'));
+    const bEm = doc.createElement('strong');
+    bEm.textContent = '电迁移驱动力项';
+    li2.appendChild(bEm);
+    li2.appendChild(doc.createTextNode(' '));
+    const kEm = km(String.raw`f_k^{\mathrm{EM}} = F \Delta Z_k^* E`);
+    li2.appendChild(kEm);
+    root.appendChild(li2);
+
+    const li3 = doc.createElement('li');
+    const bSrc = doc.createElement('strong');
+    bSrc.appendChild(doc.createTextNode('脉冲空位源项 '));
+    const kGep = km(String.raw`G_{\mathrm{EP}}`);
+    bSrc.appendChild(kGep);
+    bSrc.appendChild(doc.createTextNode(' 与有限源汇弛豫 '));
+    const kKeff = km(String.raw`k_{\mathrm{eff}}`);
+    bSrc.appendChild(kKeff);
+    li3.appendChild(bSrc);
+    root.appendChild(li3);
+
+    api.enhanceRoot(root);
+    // Flush microtask queue so real MutationObserver characterData callbacks run!
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Assert ZERO truncation on all 3 bold spans!
+    assert.equal(b1.textContent, '§2 空位热力学 / CALPHAD / 示踪扩散系数与迁移率关系', 'b1 must NOT be truncated after MutationObserver flush');
+    assert.equal(b2.textContent, '§6 450 °C 成分剖面对比（简化定稿图 1）', 'b2 must NOT be truncated after MutationObserver flush');
+    assert.equal(b3.textContent, '正式进入电脉冲（EP）Cu–Ni 模拟（最终核心目标）', 'b3 must NOT be truncated after MutationObserver flush');
+    assert.equal(b1.querySelector('[data-agy-abbr="CALPHAD"]')?.textContent, 'CALPHAD');
+    assert.equal(b2.querySelector('[data-agy-unit="°C"]')?.textContent, '°C');
+    assert.equal(b3.querySelector('[data-agy-abbr="EP"]')?.textContent, 'EP');
+
+    // Assert Chinese-prefix RTT folding + FAST/BSS/Co–e⁻/Ct–e⁻/1D recognition
+    assert.ok(pAbbrs.textContent.includes('基于雷诺输运定理（RTT）'), 'Chinese-prefix (RTT, Reynolds Transport Theorem) must fold to (RTT)');
+    for (const expected of ['RTT', 'FAST', 'BSS', 'Co–e⁻', 'Ct–e⁻', '1D']) {
+      assert.ok(pAbbrs.querySelector(`[data-agy-abbr="${expected}"]`), `Expected abbreviation ${expected} to be hoverable`);
+    }
+
+    if (katex) {
+      const st = api.getStatus();
+      assert.equal(st.sessionSymbols['v']?.zh, '晶格速度');
+      assert.equal(st.sessionSymbols['ρ_d']?.zh, '位错密度');
+      assert.equal(st.sessionSymbols['f_k^EM']?.zh, '电迁移驱动力项');
+      assert.equal(st.sessionSymbols['G_EP']?.zh, '脉冲空位源项');
+      assert.equal(st.sessionSymbols['k_eff']?.zh, '有限源汇弛豫');
+      assert.ok(kEm.querySelector('[data-agy-sym="f_k^EM"]'), 'f_k^EM must be decorated');
+      assert.ok(kEm.querySelector('[data-agy-sym="ΔZ_k^*"]'), 'ΔZ_k^* with asterisk superscript must be merged & decorated');
+      assert.ok(kEm.querySelector('[data-agy-sym="F"]'), 'F must be decorated');
+      assert.ok(kEm.querySelector('[data-agy-sym="E"]'), 'E must be decorated');
+    }
+
+    console.log('[PASS] 6. Screenshot conversation regression (real async MutationObserver zero-truncation + bold formulas + RTT/FAST/BSS/Co–e⁻/ΔZ_k^*)');
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "abbr-hover",
   "displayName": "Abbreviation & Formula Hover",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Turns prose abbreviations, optional LaTeX equation symbols, and merged single-DOM compound units (e.g. A/mm²) across Antigravity conversations into 35 ms bilingual hover cards with minimal zero-distraction agent rules.",
   "logo": "assets/logo.svg",
   "author": {
