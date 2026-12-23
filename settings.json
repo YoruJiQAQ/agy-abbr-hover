@@ -1,9 +1,9 @@
 {
   "enabled": true,
+  "enableFormulaHover": true,
   "foldInlineExpansions": true,
   "autoHighlightGlossary": true,
   "showUnderline": true,
-  "knownDisplayMode": "underline",
   "hoverDelayMs": 35,
   "mutedAbbreviations": [],
   "customGlossary": {}

@@ -1,8 +1,8 @@
 {
   "name": "abbr-hover",
-  "displayName": "Abbreviation Hover",
-  "version": "1.1.0",
-  "description": "Turns all prose abbreviations across Antigravity conversations into reusable hoverable objects showing bilingual full names on hover, folds historical inline expansions, and keeps long contexts self-contained at every scroll position.",
+  "displayName": "Abbreviation & Formula Hover",
+  "version": "1.2.0",
+  "description": "Turns prose abbreviations, optional LaTeX equation symbols, and merged single-DOM compound units (e.g. A/mm²) across Antigravity conversations into 35 ms bilingual hover cards with minimal zero-distraction agent rules.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "YoruJiQAQ",
@@ -14,8 +14,8 @@
     "url": "https://github.com/YoruJiQAQ/agy-abbr-hover.git"
   },
   "suggestedPrompts": [
-    "检查缩写悬浮插件补丁状态与内置词典统计",
-    "向缩写悬浮词典中添加新的专业术语缩写",
-    "重新应用缩写悬浮渲染层补丁"
+    "检查缩写与公式悬浮插件状态及词库统计",
+    "开启或关闭公式符号与合并复合单位悬浮提示",
+    "重新应用缩写与公式悬浮渲染层补丁"
   ]
 }

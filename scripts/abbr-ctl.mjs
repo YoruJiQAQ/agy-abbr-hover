@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
- * CLI manager for `abbr-hover` settings and bilingual glossary.
- * All abbreviations are active and hoverable everywhere by default; changes
- * take effect immediately without restarting Antigravity.
+ * CLI manager for `abbr-hover` settings, bilingual abbreviation glossary, and formula symbols.
+ * Changes take effect immediately without restarting Antigravity.
  *
  * Commands:
  *   node abbr-ctl.mjs status
  *   node abbr-ctl.mjs add-term --abbr <ABBR> --en "<English>" --zh "<中文>" [--note "<说明>"]
  *   node abbr-ctl.mjs remove-term <ABBR>
+ *   node abbr-ctl.mjs add-symbol --sym "<C_V>" --zh "<中文含义>" [--en "<English>"] [--unit "<mol/m³>"]
  *   node abbr-ctl.mjs mute <ABBR...>
  *   node abbr-ctl.mjs unmute <ABBR...>
- *   node abbr-ctl.mjs set [--enabled true|false] [--underline true|false] [--fold true|false] [--auto true|false]
+ *   node abbr-ctl.mjs set [--enabled true|false] [--formula true|false] [--underline true|false] [--fold true|false] [--auto true|false]
  */
 
 import fs from 'node:fs';
@@ -54,23 +54,27 @@ const settingsPath = getSettingsPath();
 const glossaryPath = getGlossaryPath();
 const settings = readJson(settingsPath, {
   enabled: true,
+  enableFormulaHover: true,
   foldInlineExpansions: true,
   autoHighlightGlossary: true,
   showUnderline: true,
   hoverDelayMs: 35,
   mutedAbbreviations: [],
   customGlossary: {},
+  customSymbols: {},
 });
 
 if (cmd === 'status' || cmd === 'list') {
   const muted = Array.isArray(settings.mutedAbbreviations) ? settings.mutedAbbreviations : [];
   console.log(JSON.stringify({
     enabled: settings.enabled !== false,
+    enableFormulaHover: settings.enableFormulaHover !== false,
     showUnderline: settings.showUnderline !== false,
     foldInlineExpansions: settings.foldInlineExpansions !== false,
     autoHighlightGlossary: settings.autoHighlightGlossary !== false,
     builtinGlossaryCount: Object.keys(readJson(glossaryPath, {})).length,
     customGlossaryCount: Object.keys(settings.customGlossary || {}).length,
+    customSymbolsCount: Object.keys(settings.customSymbols || {}).length,
     mutedCount: muted.length,
     mutedAbbreviations: muted,
   }, null, 2));
@@ -112,6 +116,20 @@ if (cmd === 'status' || cmd === 'list') {
   settings.customGlossary[abbr] = note ? { en, zh, note } : { en, zh };
   writeJsonAtomic(settingsPath, settings);
   console.log(JSON.stringify({ ok: true, abbr, entry: settings.customGlossary[abbr] }, null, 2));
+} else if (cmd === 'add-symbol') {
+  const sym = (flags.sym || rest[0] || '').trim();
+  const en = (flags.en || '').trim();
+  const zh = (flags.zh || '').trim();
+  const unit = (flags.unit || '').trim();
+  const note = (flags.note || '').trim();
+  if (!sym || (!en && !zh)) {
+    console.error('Usage: node abbr-ctl.mjs add-symbol --sym "<C_V>" --zh "<中文含义>" [--en "<English>"] [--unit "<mol/m³>"]');
+    process.exit(1);
+  }
+  settings.customSymbols = settings.customSymbols || {};
+  settings.customSymbols[sym] = { ...(en ? { en } : {}), ...(zh ? { zh } : {}), ...(unit ? { unit } : {}), ...(note ? { note } : {}) };
+  writeJsonAtomic(settingsPath, settings);
+  console.log(JSON.stringify({ ok: true, sym, entry: settings.customSymbols[sym] }, null, 2));
 } else if (cmd === 'remove-term') {
   const abbr = (flags.abbr || rest[0] || '').trim();
   if (!abbr) {
@@ -127,6 +145,7 @@ if (cmd === 'status' || cmd === 'list') {
   }
 } else if (cmd === 'set') {
   if (flags.enabled !== undefined) settings.enabled = flags.enabled === 'true';
+  if (flags.formula !== undefined) settings.enableFormulaHover = flags.formula === 'true';
   if (flags.underline !== undefined) settings.showUnderline = flags.underline === 'true';
   if (flags.fold !== undefined) settings.foldInlineExpansions = flags.fold === 'true';
   if (flags.auto !== undefined) settings.autoHighlightGlossary = flags.auto === 'true';
